@@ -2,6 +2,11 @@ Allows the tank to pass control to another player.
 
 Original: https://forums.alliedmods.net/showpost.php?p=2841587&postcount=25
 
+### v2.8.3
+
+------
+- Fixed: a Tank passed while burning kept burning forever. The new Tank was always ignited for 3600 seconds, so fire from incendiary ammo (a few seconds) behaved like a molotov. The new Tank now burns only for the time the old fire had left.
+
 ### v2.8.2
 
 ------

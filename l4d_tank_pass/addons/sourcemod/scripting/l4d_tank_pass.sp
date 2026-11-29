@@ -1,4 +1,4 @@
-#define PLUGIN_VERSION "2.8.2"
+#define PLUGIN_VERSION "2.8.3"
 
 #pragma semicolon 1
 #pragma newdecls required
@@ -51,8 +51,9 @@ Handle g_fwdOnTankPass;
 int g_iCvarTankHealth, g_iCvarPassedCount, g_iTakeOverPassedCount, g_iTankId[MAXPLAYERS+1], g_iPassedCount[MAXPLAYERS+1];
 char g_sCvarCmd[32];
 TopMenu g_hTopMenu;
-bool g_bCvarDamage, g_bCvarFire, g_bCvarReplace, g_bCvarExtinguish, g_bCvarNotify, g_bCvarQuickPass, g_bCvarMenu, g_bCvarConfirm, g_bIsFinale, g_bIsIgnited[MAXPLAYERS+1], g_bIsBlocked[MAXPLAYERS+1];
+bool g_bCvarDamage, g_bCvarFire, g_bCvarReplace, g_bCvarExtinguish, g_bCvarNotify, g_bCvarQuickPass, g_bCvarMenu, g_bCvarConfirm, g_bIsFinale, g_bIsBlocked[MAXPLAYERS+1];
 ConVar g_hCvarTankHealth, g_hCvarTankBonusHealth;
+float g_fBurnEnd[MAXPLAYERS+1]; // game time the passed Tank's fire must end (0 = not burning)
 
 // debug cvar + anti-double-count guard
 bool g_bCvarDebug;
@@ -298,7 +299,7 @@ public Action L4D_OnTryOfferingTankBot(int tank_index, bool &enterStatis)
 		L4D2Direct_SetTankTickets(target, 10000);
 
 		if (IsMustIgnite(IsOnFire(tank_index)))
-			g_bIsIgnited[tank_index] = true;
+			g_fBurnEnd[tank_index] = GetGameTime() + GetBurnTimeLeft(tank_index);
 
 		g_iFrustPassCount = g_iPassedCount[tank_index] + 1;
 		if (g_iFrustPassCount > g_iCvarPassedCount)
@@ -924,8 +925,10 @@ void OnReplaceTank(int tank, int newtank)
 {
 	if (tank == newtank) return;
 
-	if (g_bIsIgnited[tank])
+	if (g_fBurnEnd[tank] > GetGameTime()){
+		g_fBurnEnd[newtank] = g_fBurnEnd[tank];
 		RequestFrame(OnFrameIgnite, GetClientUserId(newtank));
+	}
 
 	TransferPass(tank, newtank);
 }
@@ -933,8 +936,13 @@ void OnReplaceTank(int tank, int newtank)
 public void OnFrameIgnite(int client)
 {
 	client = GetClientOfUserId(client);
-	if (IsValidTank(client))
-		 IgniteEntity(client, IGNITE_TIME);
+	if (!client)
+		return;
+
+	float left = g_fBurnEnd[client] - GetGameTime();
+	g_fBurnEnd[client] = 0.0;
+	if (left > 0.0 && IsValidTank(client))
+		IgniteEntity(client, left);
 }
 /*
 |--------------------------------------------------------------------------
@@ -960,10 +968,11 @@ void TankPass(int tank, int target, int admin = 0)
 		PrintToTeam(3, 0, "%t", "phrase14", tank, target, g_iPassedCount[tank] + 1, g_iCvarPassedCount);
 
 	bool isOnFire = IsOnFire(tank);
+	float burnLeft = isOnFire ? GetBurnTimeLeft(tank) : 0.0; // read before the swap moves the Tank
 
 	if (g_bIsFinale || !g_bCvarQuickPass){
 		if (IsMustIgnite(isOnFire))
-			g_bIsIgnited[tank] = true;
+			g_fBurnEnd[tank] = GetGameTime() + GetBurnTimeLeft(tank);
 
 		if (!g_bCvarReplace && IsReplaceableSI(target))
 			ForcePlayerSuicide(target);
@@ -993,8 +1002,8 @@ void TankPass(int tank, int target, int admin = 0)
 		SetPassCount(tank);
 		L4D_ReplaceTank(tank, target);
 
-		if (IsMustIgnite(isOnFire))
-			IgniteEntity(target, IGNITE_TIME);
+		if (IsMustIgnite(isOnFire) && burnLeft > 0.0)
+			IgniteEntity(target, burnLeft);
 	}
 
 	PrintDebug("TankPass(menu/admin): tank=%d target=%d admin=%d passCount now=%d/%d", tank, target, admin, g_iPassedCount[tank], g_iCvarPassedCount);
@@ -1082,7 +1091,7 @@ void TransferPass(int tank, int newtank, bool count = true)
 void ResetPassData(int client)
 {
 	g_iPassedCount[client] = 0;
-	g_bIsIgnited[client] = false;
+	g_fBurnEnd[client] = 0.0;
 }
 
 void ExecCmd(int client)
@@ -1362,4 +1371,20 @@ void PrintToTeam(int team, int msgType, const char[] text, any ...)
 bool IsOnFire(int entity)
 {
 	return (GetEntityFlags(entity) & FL_ONFIRE) == FL_ONFIRE;
+}
+
+// Seconds left on the Tank's current fire, so the new Tank burns only as long as the old one would
+// (incendiary ammo burns a few seconds, a molotov much longer).
+float GetBurnTimeLeft(int client)
+{
+	int flame = GetEntPropEnt(client, Prop_Send, "m_hEffectEntity");
+	if (flame > MaxClients && IsValidEntity(flame) && HasEntProp(flame, Prop_Data, "m_flLifetime"))
+	{
+		char sClass[16];
+		GetEntityClassname(flame, sClass, sizeof(sClass));
+		if (StrEqual(sClass, "entityflame"))
+			return GetEntPropFloat(flame, Prop_Data, "m_flLifetime") - GetGameTime();
+	}
+	// shortcut: flame lifetime not readable, keep the old fixed duration; revisit if a fire source turns up with no entityflame
+	return IGNITE_TIME;
 }
