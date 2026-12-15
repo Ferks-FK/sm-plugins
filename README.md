@@ -13,6 +13,7 @@ SourceMod plugins for L4D(2) servers, mostly focused on Versus.
 | [l4d2_rock_bonus](l4d2_rock_bonus) | L4D2 | Versus score bonus for breaking Tank rocks, with a penalty when a rock hits a survivor |
 | [l4d2_sb_ai_improver](l4d2_sb_ai_improver) | L4D2 | Improves the AI and behaviour of survivor bots |
 | [l4d2_survivor_faint](l4d2_survivor_faint) | L4D2 | Turns survivors into a ragdoll to go jumping around |
+| [l4d2_survivor_skins](l4d2_survivor_skins) | L4D2 | Alternative survivor outfits chosen in a menu, drawn over the stock model |
 | [l4d_tank_alltalk](l4d_tank_alltalk) | L4D2 | Enables `sv_alltalk` for a while after the Tank dies or the round ends |
 | [l4d_tank_damage_announce](l4d_tank_damage_announce) | L4D2 | Announces the damage each survivor dealt to the Tank |
 | [l4d_tank_pass](l4d_tank_pass) | L4D / L4D2 | Allows the Tank to pass control to another player |

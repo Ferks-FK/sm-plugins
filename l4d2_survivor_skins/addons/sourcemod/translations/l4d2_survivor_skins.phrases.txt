@@ -1,0 +1,87 @@
+"Phrases"
+{
+	"No Download"
+	{
+		"en"		"Your game does not allow add-ons. Paste this in the console and reconnect: cl_allowdownload 1; cl_downloadfilter all"
+		"pt"		"Seu jogo não permite addons, ative colando isto no console e reconecte no servidor: cl_allowdownload 1; cl_downloadfilter all"
+		"es"		"Tu juego no permite addons, actívalo pegando esto en la consola y reconéctate al servidor: cl_allowdownload 1; cl_downloadfilter all"
+	}
+	"Kick No Download"
+	{
+		"en"		"Your game does not allow add-ons. Paste this in the console and reconnect: cl_allowdownload 1; cl_downloadfilter all"
+		"pt"		"Seu jogo não permite addons. Cole isto no console e reconecte: cl_allowdownload 1; cl_downloadfilter all"
+		"es"		"Tu juego no permite addons. Pega esto en la consola y reconéctate: cl_allowdownload 1; cl_downloadfilter all"
+	}
+	"No Skins"
+	{
+		"en"		"Your survivor has no skins."
+		"pt"		"Seu sobrevivente não tem skins configuradas."
+		"es"		"Tu superviviente no tiene skins configuradas."
+	}
+	"Cookies Loading"
+	{
+		"en"		"Your preferences are still loading, try again in a few seconds."
+		"pt"		"Suas preferências ainda estão carregando, tente de novo em alguns segundos."
+		"es"		"Tus preferencias todavía se están cargando, inténtalo de nuevo en unos segundos."
+	}
+	"Menu Title"
+	{
+		"en"		"Choose a skin:"
+		"pt"		"Escolha a skin:"
+		"es"		"Elige la skin:"
+	}
+	"Default"
+	{
+		"en"		"Default"
+		"pt"		"Padrão"
+		"es"		"Predeterminada"
+	}
+	"Skin Chosen"
+	{
+		"#format"	"{1:s}"
+		"en"		"Skin chosen: {1}"
+		"pt"		"Skin escolhida: {1}"
+		"es"		"Skin elegida: {1}"
+	}
+	"Config Reloaded"
+	{
+		"#format"	"{1:d}"
+		"en"		"Config reloaded: {1} model(s)."
+		"pt"		"Config recarregada: {1} modelo(s)."
+		"es"		"Config recargada: {1} modelo(s)."
+	}
+	"SetSkin Usage"
+	{
+		"en"		"Usage: sm_setskin <target> <number>. 1 = first skin in !skin, 0 = remove. Targets: name, #userid, @bots, @survivors."
+		"pt"		"Uso: sm_setskin <alvo> <número>. 1 = primeira skin do !skin, 0 = remover. Alvos: nome, #userid, @bots, @survivors."
+		"es"		"Uso: sm_setskin <objetivo> <número>. 1 = primera skin del !skin, 0 = quitar. Objetivos: nombre, #userid, @bots, @survivors."
+	}
+	"Target No Skins"
+	{
+		"#format"	"{1:N}"
+		"en"		"{1}: this survivor has no skins."
+		"pt"		"{1}: esse sobrevivente não tem skins configuradas."
+		"es"		"{1}: este superviviente no tiene skins configuradas."
+	}
+	"Admin Skin Removed"
+	{
+		"#format"	"{1:N}"
+		"en"		"{1}: admin skin removed."
+		"pt"		"{1}: skin de admin removida."
+		"es"		"{1}: skin de admin quitada."
+	}
+	"Only N Skins"
+	{
+		"#format"	"{1:N},{2:d}"
+		"en"		"{1}: has only {2} skin(s)."
+		"pt"		"{1}: só tem {2} skin(s)."
+		"es"		"{1}: solo tiene {2} skin(s)."
+	}
+	"Skin Applied"
+	{
+		"#format"	"{1:N},{2:s}"
+		"en"		"{1}: skin {2} applied."
+		"pt"		"{1}: skin {2} aplicada."
+		"es"		"{1}: skin {2} aplicada."
+	}
+}
