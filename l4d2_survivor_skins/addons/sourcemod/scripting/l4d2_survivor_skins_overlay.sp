@@ -8,9 +8,8 @@
 
 #define CONFIG "configs/survivor_skins.cfg"
 
-// The player keeps the stock model (invisible) and the skin is a prop bonemerged on it, like
-// Lux's Model Changer. Weapons stay attached to the stock model, so they don't float.
-// Don't load together with l4d2_survivor_skins.smx: both register the same commands.
+// The skin is a bonemerged overlay; the hidden stock model keeps weapon attachments.
+// Do not load alongside l4d2_survivor_skins.smx; both plugins register the same commands.
 
 #define EF_BONEMERGE          (1 << 0)
 #define EF_NODRAW             (1 << 5)
@@ -31,7 +30,10 @@ Cookie g_cSkin;
 #define PREVIEW_TIME 5.0
 float g_fPreviewUntil[MAXPLAYERS + 1];
 ConVar g_cvNoDl;
+ConVar g_cvFaceAutoLook;
+Handle g_hViewTargetTimer = null;
 bool g_bNoDl[MAXPLAYERS + 1];
+bool g_bReplayingOwnerVoice;
 char g_sForced[MAXPLAYERS + 1][PLATFORM_MAX_PATH];
 int g_iOverlay[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
 int g_iStock[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
@@ -49,7 +51,7 @@ public Plugin myinfo =
 	name = "[L4D2] Survivor Skins (overlay)",
 	author = "Ferks-FK",
 	description = "Alternative survivor outfits drawn over the stock model",
-	version = "1.0.0",
+	version = "1.1.0",
 	url = ""
 };
 
@@ -72,8 +74,12 @@ public void OnPluginStart()
 	g_aSkins = new ArrayList();
 	g_cSkin = new Cookie("l4d2_survivor_skin_model", "Chosen skin model", CookieAccess_Private);
 	g_cvNoDl = CreateConVar("sm_skin_nodownload_action", "1", "Clients that block server downloads: 0 = nothing, 1 = can't use a skin, 2 = kicked on join", _, true, 0.0, true, 2.0);
+	g_cvFaceAutoLook = CreateConVar("sm_skin_face_auto_look", "1", "Enable continuous eye tracking for survivor skin overlays", _, true, 0.0, true, 1.0);
+	g_cvFaceAutoLook.AddChangeHook(OnFaceAutoLookChanged);
+
 	AutoExecConfig(true, "l4d2_survivor_skins");
 
+	AddNormalSoundHook(Hook_NormalSound);
 	RegConsoleCmd("sm_skin", Cmd_Skin, "Opens the survivor skin menu");
 	RegAdminCmd("sm_skin_reload", Cmd_Reload, ADMFLAG_CONFIG, "Reloads configs/survivor_skins.cfg");
 	RegAdminCmd("sm_setskin", Cmd_SetSkin, ADMFLAG_GENERIC, "sm_setskin <target> <number> - forces a skin on a player/bot (0 = remove)");
@@ -83,13 +89,15 @@ public void OnPluginStart()
 	HookEvent("player_bot_replace", Event_Player);
 	HookEvent("player_death", Event_Remove);
 	HookEvent("player_team", Event_Remove);
-	CreateTimer(0.1, Timer_Check, _, TIMER_REPEAT);
 	HookEvent("defibrillator_used", Event_Player);
 	HookEvent("survivor_rescued", Event_Player);
+	
+	CreateTimer(0.1, Timer_Check, _, TIMER_REPEAT);
 }
 
 public void OnPluginEnd()
 {
+	SetEyeTrackingTimer(false);
 	for (int i = 1; i <= MaxClients; i++)
 		if (IsClientInGame(i))
 			RemoveOverlay(i);
@@ -109,6 +117,7 @@ public void OnConfigsExecuted()
 			QueryDownloads(i);
 			Apply(i);
 		}
+	SetEyeTrackingTimer(g_cvFaceAutoLook.BoolValue);
 }
 
 public void OnEntityCreated(int entity, const char[] classname)
@@ -289,7 +298,7 @@ void LoadConfig()
 						LogError("Skin model not found on the server: %s", s.model);
 						continue;
 					}
-					// preload=false: with true the client loads the model before FastDL finishes and keeps ERROR until restart.
+					// Precache without loading so FastDL can finish before clients request the model.
 					PrecacheModel(s.model, false);
 					skins.PushArray(s);
 					g_mModel.SetValue(s.model, idx);
@@ -308,7 +317,7 @@ void LoadConfig()
 	}
 	kv.Rewind();
 
-	// Needs sv_downloadurl (FastDL).
+	// Custom downloads require FastDL (sv_downloadurl).
 	if (kv.JumpToKey("downloads") && kv.GotoFirstSubKey(false))
 	{
 		do
@@ -329,8 +338,8 @@ public void Event_Player(Event event, const char[] name, bool dontBroadcast)
 	int userid;
 	if (StrEqual(name, "bot_player_replace") || StrEqual(name, "player_bot_replace"))
 	{
-		// The bot's skin stayed on the body and showed in the new player's camera, since its owner
-		// was the bot. Remove from both and apply again to each.
+		// Reapply overlays after bot/player swaps so each overlay has the correct owner.
+		
 		int player = GetClientOfUserId(event.GetInt("player"));
 		int bot = GetClientOfUserId(event.GetInt("bot"));
 		if (player)
@@ -411,7 +420,7 @@ public void Event_Remove(Event event, const char[] name, bool dontBroadcast)
 	int ent = EntRefToEntIndex(g_iOverlay[client]);
 	if (ent != -1 && StrEqual(name, "player_death") && GetClientTeam(client) == 2)
 	{
-		// The death model is an animated prop with no attached weapons, so its model can be swapped directly.
+		// Death models have no attached weapons, so their model can be replaced directly.
 		DataPack pack = new DataPack();
 		pack.WriteCell(GetClientUserId(client));
 		char model[PLATFORM_MAX_PATH];
@@ -431,7 +440,7 @@ public Action Timer_DeathModel(Handle timer, DataPack pack)
 	if (!client)
 		return Plugin_Stop;
 
-	// The death model doesn't store its owner; take the closest one to where the player died.
+	// Match the death model by proximity because it does not store its owner.
 	float pos[3], bodyPos[3];
 	GetClientAbsOrigin(client, pos);
 	int best = -1, ent = -1;
@@ -440,7 +449,7 @@ public Action Timer_DeathModel(Handle timer, DataPack pack)
 	GetClientModel(client, own, sizeof(own));
 	while ((ent = FindEntityByClassname(ent, "survivor_death_model")) != -1)
 	{
-		// Only this character's body still on the stock model (not another survivor who died nearby).
+		// Ignore nearby death models belonging to other survivor models.
 		GetEntPropString(ent, Prop_Data, "m_ModelName", body, sizeof(body));
 		if (!StrEqual(body, own, false))
 			continue;
@@ -454,8 +463,8 @@ public Action Timer_DeathModel(Handle timer, DataPack pack)
 	}
 	if (best != -1)
 	{
-		// SetEntityModel resets the animation (A-pose); restore the death pose. Skins share the stock
-		// animations, so the sequence index is the same.
+		// Restore the death animation after SetEntityModel resets it; skin models share stock sequences.
+		
 		int seq = GetEntProp(best, Prop_Send, "m_nSequence");
 		float cycle = GetEntPropFloat(best, Prop_Send, "m_flCycle");
 		float rate = GetEntPropFloat(best, Prop_Send, "m_flPlaybackRate");
@@ -481,7 +490,7 @@ void Apply(int client)
 		return;
 	}
 
-	// A skin model left by the old model-swap version: back to stock.
+	// Restore the stock model if a previous model-swap version left a skin applied.
 	char model[PLATFORM_MAX_PATH], original[PLATFORM_MAX_PATH], target[PLATFORM_MAX_PATH];
 	g_aOriginal.GetString(idx, original, sizeof(original));
 	GetClientModel(client, model, sizeof(model));
@@ -510,14 +519,24 @@ void Apply(int client)
 	if (ent == -1)
 		return;
 	g_iOverlay[client] = EntIndexToEntRef(ent);
+	// Start eye flexes at neutral before viewtarget tracking.
+	if (HasEntProp(ent, Prop_Send, "m_flexWeight"))
+	{
+		int flexSize = GetEntPropArraySize(ent, Prop_Send, "m_flexWeight");
+		if (flexSize > 51)
+		{
+			SetEntPropFloat(ent, Prop_Send, "m_flexWeight", 0.5, 50);
+			SetEntPropFloat(ent, Prop_Send, "m_flexWeight", 0.5, 51);
+		}
+	}
 	ent = CreateOverlay(client, original, NAME_STOCK);
 	if (ent != -1)
 		g_iStock[client] = EntIndexToEntRef(ent);
 	HidePlayer(client);
 }
 
-// Same attach as Lux's Model Changer (LMCCore.sp): commentary_dummy with SetParent,
-// bonemerge and zero local origin. prop_dynamic stayed in the reference pose.
+// Create a bonemerged commentary_dummy overlay parented to the survivor.
+
 int CreateOverlay(int client, const char[] model, const char[] name)
 {
 	int ent = CreateEntityByName("commentary_dummy");
@@ -536,8 +555,8 @@ int CreateOverlay(int client, const char[] model, const char[] name)
 	return ent;
 }
 
-// fnemotes parents the player to an animated prop_dynamic. The player's EF_BONEMERGE bit can't
-// be used: survivors always have it set.
+// Emotes parent survivors to prop_dynamic entities; detect that parent to avoid overlay flicker.
+
 bool Emoting(int client)
 {
 	int parent = GetEntPropEnt(client, Prop_Send, "moveparent");
@@ -548,8 +567,8 @@ bool Emoting(int client)
 	return StrEqual(cls, "prop_dynamic");
 }
 
-// Alpha 0 instead of RENDER_NONE keeps the native outline (health color, seen by infected).
-// Red 254 marks that we hid the player; the faint plugin uses 255.
+// Alpha 0 preserves the native health outline for infected players.
+// Red 254 marks players hidden by this plugin; the faint plugin uses 255.
 #define MARK_R 254
 
 void HidePlayer(int client)
@@ -585,9 +604,107 @@ void RemoveOverlay(int client)
 		ShowPlayer(client);
 }
 
-// Other plugins also hide the player (faint uses alpha 0) and show it again. Without our mark:
-// alpha 0 = hidden by someone else, hide the props too; visible = restored, hide the stock model again.
-// Faces can't be copied: survivor flexes are computed client-side and m_flexWeight copies do nothing.
+void UpdateOverlayViewTarget(int owner, int target)
+{
+	int overlay = EntRefToEntIndex(g_iOverlay[owner]);
+	if (overlay == -1 || !IsClientInGame(target))
+		return;
+	float targetPos[3];
+	GetClientEyePosition(target, targetPos);
+	SetEntPropVector(overlay, Prop_Send, "m_viewtarget", targetPos);
+}
+
+int FindNearestHumanSurvivor(int owner)
+{
+	float ownerPos[3], candidatePos[3];
+	GetClientAbsOrigin(owner, ownerPos);
+	int best = 0;
+	float bestDistance = 999999999.0;
+
+	// Prefer a human survivor so survivor overlays look toward an actual player.
+	for (int candidate = 1; candidate <= MaxClients; candidate++)
+	{
+		if (candidate == owner || !IsClientInGame(candidate) || !IsPlayerAlive(candidate)
+			|| GetClientTeam(candidate) != 2 || IsFakeClient(candidate))
+			continue;
+		GetClientAbsOrigin(candidate, candidatePos);
+		float distance = GetVectorDistance(ownerPos, candidatePos, true);
+		if (distance < bestDistance)
+		{
+			best = candidate;
+			bestDistance = distance;
+		}
+	}
+	if (best > 0)
+		return best;
+
+	// In bot-only games, use the nearest other living survivor.
+	bestDistance = 999999999.0;
+	for (int candidate = 1; candidate <= MaxClients; candidate++)
+	{
+		if (candidate == owner || !IsClientInGame(candidate) || !IsPlayerAlive(candidate)
+			|| GetClientTeam(candidate) != 2)
+			continue;
+		GetClientAbsOrigin(candidate, candidatePos);
+		float distance = GetVectorDistance(ownerPos, candidatePos, true);
+		if (distance < bestDistance)
+		{
+			best = candidate;
+			bestDistance = distance;
+		}
+	}
+	return best;
+}
+
+public void OnFaceAutoLookChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+	SetEyeTrackingTimer(convar.BoolValue);
+}
+
+void SetEyeTrackingTimer(bool enabled)
+{
+	if (enabled)
+	{
+		if (g_hViewTargetTimer == null)
+			g_hViewTargetTimer = CreateTimer(0.05, Timer_UpdateViewTargets, _, TIMER_REPEAT);
+		return;
+	}
+
+	if (g_hViewTargetTimer != null)
+	{
+		delete g_hViewTargetTimer;
+		g_hViewTargetTimer = null;
+	}
+
+	// Clear each overlay once when tracking is disabled; no periodic timer remains active.
+	for (int owner = 1; owner <= MaxClients; owner++)
+	{
+		int overlay = EntRefToEntIndex(g_iOverlay[owner]);
+		if (overlay != -1 && HasEntProp(overlay, Prop_Send, "m_viewtarget"))
+			SetEntPropVector(overlay, Prop_Send, "m_viewtarget", view_as<float>({0.0, 0.0, 0.0}));
+	}
+}
+
+public Action Timer_UpdateViewTargets(Handle timer)
+{
+	for (int owner = 1; owner <= MaxClients; owner++)
+	{
+		if (!IsClientInGame(owner))
+			continue;
+		int overlay = EntRefToEntIndex(g_iOverlay[owner]);
+		if (overlay == -1 || !HasEntProp(overlay, Prop_Send, "m_viewtarget"))
+			continue;
+
+
+
+		int target = FindNearestHumanSurvivor(owner);
+		if (target > 0)
+			UpdateOverlayViewTarget(owner, target);
+		else
+			SetEntPropVector(overlay, Prop_Send, "m_viewtarget", view_as<float>({0.0, 0.0, 0.0}));
+	}
+	return Plugin_Continue;
+}
 
 public Action Timer_Check(Handle timer)
 {
@@ -602,8 +719,8 @@ public Action Timer_Check(Handle timer)
 			Apply(i);
 			continue;
 		}
-		// During an emote the game draws the parented player even with alpha 0 or RENDER_NONE and the
-		// two outfits flicker, so hide the props and show the stock model until it ends.
+		// Show the stock model during emotes because the game may draw it despite hidden render settings.
+		
 		bool hide;
 		if (Emoting(i))
 		{
@@ -634,6 +751,41 @@ void SetNoDraw(int ent, bool hide)
 		SetEntProp(ent, Prop_Send, "m_fEffects", hide ? effects | EF_NODRAW : effects & ~EF_NODRAW);
 }
 
+public Action Hook_NormalSound(int clients[MAXPLAYERS], int &numClients, char sample[PLATFORM_MAX_PATH], int &entity, int &channel, float &volume, int &level, int &pitch, int &flags, char soundEntry[PLATFORM_MAX_PATH], int &seed)
+{
+	// Allow the targeted replay below through without recursively rerouting it.
+	if (g_bReplayingOwnerVoice)
+		return Plugin_Continue;
+
+	if (entity < 1 || entity > MaxClients || channel != SNDCHAN_VOICE || !IsClientInGame(entity) || GetClientTeam(entity) != 2)
+		return Plugin_Continue;
+
+	int overlay = EntRefToEntIndex(g_iOverlay[entity]);
+	if (overlay == -1)
+		return Plugin_Continue;
+
+	// The owner hears the sound from the player; other clients hear it from the overlay for lip sync.
+	
+	int write = 0;
+	bool replayToOwner = false;
+	for (int i = 0; i < numClients; i++)
+	{
+		if (clients[i] == entity)
+			replayToOwner = true;
+		else
+			clients[write++] = clients[i];
+	}
+	if (replayToOwner)
+	{
+		numClients = write;
+		g_bReplayingOwnerVoice = true;
+		EmitSoundToClient(entity, sample, entity, channel, level, flags, volume, pitch);
+		g_bReplayingOwnerVoice = false;
+	}
+
+	entity = overlay;
+	return Plugin_Changed;
+}
 public Action OnOverlayTransmit(int entity, int viewer)
 {
 	// Clients that block downloads get the stock copy instead of the skin.
@@ -642,28 +794,80 @@ public Action OnOverlayTransmit(int entity, int viewer)
 	int owner = g_iOwner[entity];
 	if (!owner) // faint ragdoll
 		return Plugin_Continue;
-	// Always sending it to the owner doesn't work: it renders in front of the first person camera.
-	// The server can't follow the camera transition, so the body disappears briefly when it returns.
+	// Hide the overlay from its owner in first person to prevent it appearing in the camera.
+	
 	if (viewer == owner)
 		return ThirdPerson(owner) ? Plugin_Continue : Plugin_Handled;
 	if (!IsPlayerAlive(viewer) && GetEntProp(viewer, Prop_Send, "m_iObserverMode") == 4
 		&& GetEntPropEnt(viewer, Prop_Send, "m_hObserverTarget") == owner)
-		return Plugin_Handled;
+		return ThirdPerson(owner) ? Plugin_Continue : Plugin_Handled;
 	return Plugin_Continue;
 }
 
-// shortcut: thirdpersonshoulder isn't detected (the owner sees an invisible body); query the client cvar if needed
+// Detect third-person states from player properties and survivor animation sequences.
+
 bool ThirdPerson(int client)
 {
 	if (GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") > GetGameTime())
 		return true;
-	// No m_iObserverMode check: fnemotes only uses m_TimeForceExternalView, and a player who just took
-	// over a bot still has an observer mode for a moment.
+	// Avoid m_iObserverMode here; it can remain set briefly after a player takes
+	// over a bot.
+	if (GetEntPropEnt(client, Prop_Send, "m_hViewEntity") > 0)
+		return true;
 	if (GetEntProp(client, Prop_Send, "m_isHangingFromLedge"))
 		return true;
-	static const char attackers[][] = {"m_pummelAttacker", "m_carryAttacker", "m_pounceAttacker", "m_tongueOwner", "m_jockeyAttacker"};
-	for (int i = 0; i < sizeof(attackers); i++)
-		if (GetEntPropEnt(client, Prop_Send, attackers[i]) > 0)
+	static const char props[][] = {"m_pummelAttacker", "m_carryAttacker", "m_pounceAttacker", "m_jockeyAttacker", "m_reviveTarget"};
+	for (int i = 0; i < sizeof(props); i++)
+		if (GetEntPropEnt(client, Prop_Send, props[i]) > 0)
+			return true;
+	if (GetEntPropFloat(client, Prop_Send, "m_staggerTimer", 1) > -1.0)
+		return true;
+
+	switch (GetEntProp(client, Prop_Send, "m_iCurrentUseAction"))
+	{
+		// Healing: only being healed by someone else stays in first person.
+		case 1:
+		{
+			int target = GetEntPropEnt(client, Prop_Send, "m_useActionTarget");
+			if (target != client || target == GetEntPropEnt(client, Prop_Send, "m_useActionOwner"))
+				return true;
+		}
+		case 4, 5, 6, 7, 8, 9, 10:
+			return true;
+	}
+	return ThirdPersonSequence(client);
+}
+
+// Third-person sequence indexes for each stock survivor model.
+bool ThirdPersonSequence(int client)
+{
+	static const int nick[]     = {626, 625, 624, 623, 622, 621, 661, 662, 664, 665, 666, 667, 668, 670, 671, 672, 673, 674, 620, 680, 616};
+	static const int rochelle[] = {674, 678, 679, 630, 631, 632, 633, 634, 668, 677, 681, 680, 676, 675, 673, 672, 671, 670, 687, 629, 625, 616};
+	static const int coach[]    = {656, 622, 623, 624, 625, 626, 663, 662, 661, 660, 659, 658, 657, 654, 653, 652, 651, 621, 620, 669, 615};
+	static const int ellis[]    = {625, 675, 626, 627, 628, 629, 630, 631, 678, 677, 676, 575, 674, 673, 672, 671, 670, 669, 668, 667, 666, 665, 684, 621};
+	static const int bill[]     = {528, 759, 763, 764, 529, 530, 531, 532, 533, 534, 753, 676, 675, 761, 758, 757, 756, 755, 754, 527, 772, 762, 522};
+	static const int zoey[]     = {537, 819, 823, 824, 538, 539, 540, 541, 542, 543, 813, 828, 825, 822, 821, 820, 818, 817, 816, 815, 814, 536, 809, 572};
+	static const int francis[]  = {532, 533, 534, 535, 536, 537, 769, 768, 767, 766, 765, 764, 763, 762, 761, 760, 759, 758, 757, 756, 531, 530, 775, 525};
+	static const int louis[]    = {529, 530, 531, 532, 533, 534, 766, 765, 764, 763, 762, 761, 760, 759, 758, 757, 756, 755, 754, 753, 527, 772, 528, 522};
+
+	char model[PLATFORM_MAX_PATH];
+	GetClientModel(client, model, sizeof(model));
+	int seq = GetEntProp(client, Prop_Send, "m_nSequence");
+	if (StrContains(model, "gambler", false) != -1)   return InList(seq, nick, sizeof(nick));
+	if (StrContains(model, "producer", false) != -1)  return InList(seq, rochelle, sizeof(rochelle));
+	if (StrContains(model, "coach", false) != -1)     return InList(seq, coach, sizeof(coach));
+	if (StrContains(model, "mechanic", false) != -1)  return InList(seq, ellis, sizeof(ellis));
+	if (StrContains(model, "namvet", false) != -1)    return InList(seq, bill, sizeof(bill));
+	if (StrContains(model, "teenangst", false) != -1) return InList(seq, zoey, sizeof(zoey));
+	if (StrContains(model, "biker", false) != -1)     return InList(seq, francis, sizeof(francis));
+	if (StrContains(model, "manager", false) != -1)   return InList(seq, louis, sizeof(louis));
+	return false;
+}
+
+bool InList(int value, const int[] list, int size)
+{
+	for (int i = 0; i < size; i++)
+		if (list[i] == value)
 			return true;
 	return false;
 }
@@ -675,7 +879,7 @@ public Action Cmd_Skin(int client, int args)
 	return Plugin_Handled;
 }
 
-// first: first item of the page to show, so the menu reopens on the same page.
+// Start at this item so the menu reopens on the same page.
 void ShowSkinMenu(int client, int first = 0)
 {
 	int idx = ModelIndex(client);
@@ -711,7 +915,7 @@ void ShowSkinMenu(int client, int first = 0)
 	menu.DisplayAt(client, first, MENU_TIME_FOREVER);
 }
 
-// Never shortens a third person view set by another plugin (emote, faint).
+// Do not shorten a third-person view started by another plugin.
 void Preview(int client)
 {
 	if (!IsPlayerAlive(client))
@@ -724,8 +928,8 @@ void Preview(int client)
 	}
 }
 
-// Shooting, mouse 2 or jumping cancels the preview, so binding the skin menu to a key
-// can't be used to play in third person.
+// Cancel the preview when the player attacks or jumps.
+
 public void OnPlayerRunCmdPost(int client, int buttons, int impulse, const float vel[3], const float angles[3], int weapon, int subtype, int cmdnum, int tickcount, int seed, const int mouse[2])
 {
 	if (g_fPreviewUntil[client] == 0.0 || !(buttons & (IN_ATTACK | IN_ATTACK2 | IN_JUMP)))
