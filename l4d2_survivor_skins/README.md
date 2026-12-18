@@ -5,6 +5,7 @@ The skin is drawn over the stock model (same technique as [Lux's Model Changer](
 Convars
 ------
 - `sm_skin_nodownload_action` - Clients that block server downloads: 0 = nothing, 1 = can't use a skin, 2 = kicked on join. Default: `"1"`
+- `sm_skin_face_auto_look` - Enables automatic eye tracking on skin overlays. Default: `1`
 
 Commands
 ------
@@ -15,6 +16,12 @@ Commands
 Changelog
 ------
 
-### V3.0 (15-Dec-2026)
+### V1.1.0 (18-Dec-2026)
+
+- Added automatic eye tracking for skin overlays, controlled by `sm_skin_face_auto_look`.
+- Added voice routing so skin overlays animate their mouths while survivors speak.
+- Fixed voice playback for the player controlling a survivor with a skin.
+
+### V1.0 (15-Dec-2026)
 
 - Initial release.
