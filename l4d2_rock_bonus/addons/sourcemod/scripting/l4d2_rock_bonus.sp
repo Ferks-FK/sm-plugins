@@ -17,12 +17,15 @@
 #include <colors>
 #include <l4d2_rock_bonus>
 
-#define PLUGIN_VERSION "1.0.0"
+#define PLUGIN_VERSION "1.0.1"
 
 #define TEAM_SURVIVOR  2
 #define MAX_EDICTS     2048
 
-#define ROCK_CHECK_TIME 0.34  // Delay after the rock is destroyed before checking for a skeet
+// FSOLID_NOT_SOLID | FSOLID_TRIGGER | FSOLID_VOLUME_CONTENTS
+#define FSOLID_PASSTHROUGH (0x0004 | 0x0008 | 0x0020)
+
+#define ROCK_CHECK_TIME 0.34
 
 public Plugin myinfo =
 {
@@ -52,16 +55,15 @@ GlobalForward g_fwdOnEvent;
 GlobalForward g_fwdOnEventPost;
 
 bool g_bRoundLive;
-bool g_bBonusInjected;  // Bonus already injected through vs_defib_penalty this round
-bool g_bBonusSent;      // Bonus already handed to l4d2_penalty_bonus this round
+bool g_bBonusInjected;
+bool g_bBonusSent;
 bool g_bSummaryShown;
-int  g_iEndingRound;     // Half that is ending (0 or 1), read before the game's end of round logic runs
-bool g_bMadeItKnown;     // L4D2_OnEndVersusModeRound already told us if the survivors made it
+int  g_iEndingRound;  // 0 = first half, 1 = second half
+bool g_bMadeItKnown;
 bool g_bSurvivorsMadeIt;
-bool g_bBonusLost;       // Bonus not given because the survivors didn't make it (l4d2_rock_bonus_require_safe)
+bool g_bBonusLost;
 
-// Result of each round of the current map (0 = first half, 1 = second half),
-// so the summary at the end of round 2 can show both for comparison
+// Results of both halves, shown together at the end of the second
 bool g_bResultSaved[2];
 bool g_bResultLost[2];
 int  g_iResultBonus[2];
@@ -69,23 +71,21 @@ int  g_iResultMax[2];
 int  g_iResultBroken[2];
 int  g_iResultHits[2];
 
-ConVar g_cvDefibPenalty;          // vs_defib_penalty, used to inject the bonus
-int    g_iOriginalDefibPenalty;   // Value to restore after we overrode it
+ConVar g_cvDefibPenalty;
+int    g_iOriginalDefibPenalty;
 bool   g_bDefibPenaltyOverridden;
 
-int g_iRoundBonus;   // Bonus accumulated this round, always within [0, max]
+int g_iRoundBonus;  // Always within [0, max]
 int g_iEventCount[RockBonus_EventCount];
 
-int  g_iLastHitRock[MAXPLAYERS + 1];  // Entity reference of the last rock that hit each survivor
+int   g_iHealthBefore[MAXPLAYERS + 1];
+float g_fBufferBefore[MAXPLAYERS + 1];
+int  g_iLastHitRock[MAXPLAYERS + 1];  // Entity reference
 
 bool g_bRockTracked[MAX_EDICTS + 1];
-int  g_iRockSerial[MAX_EDICTS + 1];   // Detects slot reuse between destruction and the delayed check
-int  g_iRockDamage[MAX_EDICTS + 1];   // Survivor damage dealt to the rock, -1 = touched something / hit someone
-int  g_iRockSkeeter[MAX_EDICTS + 1];  // userid of the last survivor who shot the rock
-
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
+int  g_iRockSerial[MAX_EDICTS + 1];  // Tells apart rocks that reuse the same entity index
+int  g_iRockState[MAX_EDICTS + 1];  // 0 = intact, 1 = damaged by a survivor, -1 = landed
+int  g_iRockSkeeter[MAX_EDICTS + 1];
 
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errMax)
 {
@@ -127,7 +127,6 @@ public void OnPluginStart()
 	HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
 	HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
 
-	// Late load: hook players already in game
 	for (int i = 1; i <= MaxClients; i++)
 	{
 		if (IsClientInGame(i))
@@ -157,6 +156,7 @@ public void OnMapStart()
 
 public void OnClientPutInServer(int client)
 {
+	SDKHook(client, SDKHook_OnTakeDamage, OnPlayerTakeDamage);
 	SDKHook(client, SDKHook_OnTakeDamagePost, OnPlayerTakeDamagePost);
 }
 
@@ -193,16 +193,9 @@ void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 	g_bRoundLive = false;
 }
 
-// ---------------------------------------------------------------------------
-// Detection: rock broken (skeet)
-//
-//   - Rocks are tracked from the moment they are released (left4dhooks).
-//   - TraceAttack from a survivor accumulates damage and stores the shooter.
-//   - Any Touch, or the rock damaging a survivor, marks it as not skeeted (-1).
-//   - When the rock is destroyed, wait ROCK_CHECK_TIME so late damage can
-//     still cancel it; damage > 0 at that point means it was skeeted.
-// ---------------------------------------------------------------------------
-
+// A rock counts as broken when a survivor damaged it and it was destroyed without
+// touching anything solid or hurting anyone. The check waits ROCK_CHECK_TIME after
+// the rock is gone, because the damage to a survivor can arrive late.
 public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3], const float vecAng[3], const float vecVel[3], const float vecRot[3])
 {
 	if (rock <= MaxClients || rock > MAX_EDICTS)
@@ -210,37 +203,53 @@ public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3
 
 	g_bRockTracked[rock] = true;
 	g_iRockSerial[rock]++;
-	g_iRockDamage[rock]  = 0;
+	g_iRockState[rock]   = 0;
 	g_iRockSkeeter[rock] = 0;
 
 	SDKHook(rock, SDKHook_TraceAttack, OnRockTraceAttack);
+	SDKHook(rock, SDKHook_OnTakeDamage, OnRockTakeDamage);
 	SDKHook(rock, SDKHook_Touch, OnRockTouch);
 }
 
 Action OnRockTraceAttack(int victim, int &attacker, int &inflictor, float &damage, int &damagetype, int &ammotype, int hitbox, int hitgroup)
 {
-	if (IsSurvivor(attacker) && g_iRockDamage[victim] >= 0)
-	{
-		g_iRockDamage[victim] += RoundToFloor(damage);
-		g_iRockSkeeter[victim] = GetClientUserId(attacker);
-	}
-
+	RecordRockDamage(victim, attacker, damage);
 	return Plugin_Continue;
+}
+
+Action OnRockTakeDamage(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+	RecordRockDamage(victim, attacker, damage);
+	return Plugin_Continue;
+}
+
+void RecordRockDamage(int rock, int attacker, float damage)
+{
+	if (damage <= 0.0 || g_iRockState[rock] < 0 || !IsSurvivor(attacker))
+		return;
+
+	// Bots that don't count can't take the credit from a player who also shot the rock
+	if (IsFakeClient(attacker) && !g_cvCountBots.BoolValue)
+		return;
+
+	g_iRockState[rock]   = 1;
+	g_iRockSkeeter[rock] = GetClientUserId(attacker);
 }
 
 void OnRockTouch(int entity, int other)
 {
-	// The rock touched something: it was not skeeted
-	g_iRockDamage[entity] = -1;
+	// Touch also fires for triggers and dropped items the rock just flies through
+	if (other > 0 && GetEntProp(other, Prop_Send, "m_usSolidFlags") & FSOLID_PASSTHROUGH)
+		return;
+
+	g_iRockState[entity] = -1;
 	SDKUnhook(entity, SDKHook_Touch, OnRockTouch);
 }
 
 public void OnEntityDestroyed(int entity)
 {
-	if (entity <= MaxClients || entity > MAX_EDICTS || !g_bRockTracked[entity])
+	if (!IsRock(entity))
 		return;
-
-	SDKUnhook(entity, SDKHook_TraceAttack, OnRockTraceAttack);
 
 	DataPack pack;
 	CreateDataTimer(ROCK_CHECK_TIME, Timer_CheckRockSkeet, pack, TIMER_FLAG_NO_MAPCHANGE);
@@ -254,14 +263,12 @@ Action Timer_CheckRockSkeet(Handle timer, DataPack pack)
 	int rock   = pack.ReadCell();
 	int serial = pack.ReadCell();
 
-	// Slot was reused by a new rock in the meantime
 	if (!g_bRockTracked[rock] || g_iRockSerial[rock] != serial)
 		return Plugin_Stop;
 
 	g_bRockTracked[rock] = false;
 
-	// Didn't hit anyone / didn't touch anything: it was shot down
-	if (g_iRockDamage[rock] > 0)
+	if (g_iRockState[rock] == 1)
 	{
 		int client = GetClientOfUserId(g_iRockSkeeter[rock]);
 		if (IsSurvivor(client))
@@ -271,25 +278,30 @@ Action Timer_CheckRockSkeet(Handle timer, DataPack pack)
 	return Plugin_Stop;
 }
 
-// ---------------------------------------------------------------------------
-// Detection: rock hit a survivor
-// ---------------------------------------------------------------------------
+Action OnPlayerTakeDamage(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+	if (IsRock(inflictor) && IsSurvivor(victim))
+	{
+		g_iHealthBefore[victim] = GetClientHealth(victim);
+		g_fBufferBefore[victim] = GetEntPropFloat(victim, Prop_Send, "m_healthBuffer");
+	}
 
-// The rock itself is the damage inflictor, so this also catches the hit that
-// incapacitates a survivor, and doesn't depend on which Tank threw it
+	return Plugin_Continue;
+}
+
+// Used instead of player_hurt, which can miss the hit that incapacitates a survivor
 void OnPlayerTakeDamagePost(int victim, int attacker, int inflictor, float damage, int damagetype)
 {
-	if (inflictor <= MaxClients || inflictor > MAX_EDICTS || !IsValidEntity(inflictor) || !IsSurvivor(victim))
+	if (!IsRock(inflictor) || !IsSurvivor(victim))
 		return;
 
-	char cls[16];
-	GetEntityClassname(inflictor, cls, sizeof(cls));
-	if (!StrEqual(cls, "tank_rock"))
-		return;
+	g_iRockState[inflictor] = -1;
 
-	// The rock landed on someone: it can't count as a skeet
-	if (g_bRockTracked[inflictor])
-		g_iRockDamage[inflictor] = -1;
+	// This hook also fires when the damage is blocked (e.g. while getting up after a
+	// special infected lets go): no health lost, no penalty
+	if (GetClientHealth(victim) == g_iHealthBefore[victim]
+		&& GetEntPropFloat(victim, Prop_Send, "m_healthBuffer") == g_fBufferBefore[victim])
+		return;
 
 	// One rock can deal damage more than once: count it once per survivor
 	int ref = EntIndexToEntRef(inflictor);
@@ -299,10 +311,6 @@ void OnPlayerTakeDamagePost(int victim, int attacker, int inflictor, float damag
 	g_iLastHitRock[victim] = ref;
 	TriggerEvent(RockBonus_HitSurvivor, victim);
 }
-
-// ---------------------------------------------------------------------------
-// Core: apply an event's points
-// ---------------------------------------------------------------------------
 
 void TriggerEvent(RockBonusEvent event, int client)
 {
@@ -334,11 +342,9 @@ void TriggerEvent(RockBonusEvent event, int client)
 
 	int applied = AddRoundBonus(points);
 
-	// Bonus at 0 and nothing to take away: stay silent
 	if (applied == 0 && points < 0)
 		return;
 
-	// A gain with the bonus already at the max is still announced, as "max"
 	AnnounceEvent(event, client, applied);
 
 	if (applied == 0)
@@ -357,19 +363,13 @@ int GetEventPoints(RockBonusEvent event)
 	switch (event)
 	{
 		case RockBonus_Skeet:       return g_cvSkeetPoints.IntValue;
-		case RockBonus_HitSurvivor: return -g_cvHitPoints.IntValue; // The cvar is the amount taken away
+		case RockBonus_HitSurvivor: return -g_cvHitPoints.IntValue;
 	}
 
 	return 0;
 }
 
-/**
- * Adds points to the round bonus, keeping it within [0, max] after every event.
- * Penalties only remove what was earned from rocks, never the points the team
- * already had, and what the chat shows is exactly what the team gets.
- *
- * @return  The change actually applied.
- */
+// Keeps the bonus within [0, max] and returns the change actually applied
 int AddRoundBonus(int points)
 {
 	int before = g_iRoundBonus;
@@ -386,25 +386,15 @@ int AddRoundBonus(int points)
 	return after - before;
 }
 
-// ---------------------------------------------------------------------------
-// End of round: apply to the Versus score and show the summary
-//
-// The bonus is handed to the game BEFORE it calculates the round score, through
-// the defib penalty (vs_defib_penalty * m_iVersusDefibsUsed is subtracted from
-// the score, so a negative penalty adds points). The game then includes it in
-// its own calculation, and the end of round scoreboard already shows it.
-//
-// If l4d2_penalty_bonus is loaded it owns vs_defib_penalty, so the bonus is
-// given to it through PBONUS_RequestFinalUpdate instead.
-// ---------------------------------------------------------------------------
-
+// The bonus is given before the game calculates the score, as a negative defib penalty,
+// so the end of round scoreboard already includes it. If l4d2_penalty_bonus is loaded
+// it owns vs_defib_penalty, and gets the bonus through PBONUS_RequestFinalUpdate.
 public Action L4D2_OnEndVersusModeRound(bool countSurvivors)
 {
 	CloseRound();
 
 	g_iEndingRound = GameRules_GetProp("m_bInSecondHalfOfRound") ? 1 : 0;
 
-	// countSurvivors: true when the survivors made it to the saferoom
 	g_bMadeItKnown     = true;
 	g_bSurvivorsMadeIt = countSurvivors;
 
@@ -418,7 +408,6 @@ public Action L4D2_OnEndVersusModeRound(bool countSurvivors)
 	return Plugin_Continue;
 }
 
-// Called by l4d2_penalty_bonus right before the round score is calculated
 public int PBONUS_RequestFinalUpdate(int &update)
 {
 	CloseRound();
@@ -443,7 +432,6 @@ public void L4D2_OnEndVersusModeRound_Post()
 	AnnounceSummary(g_iEndingRound);
 }
 
-// Bonus the team actually gets, taking l4d2_rock_bonus_require_safe into account
 int GetPayout()
 {
 	if (!g_cvEnable.BoolValue || g_iRoundBonus <= 0)
@@ -474,7 +462,6 @@ bool SurvivorsMadeIt()
 	return false;
 }
 
-// From here on the bonus is final: events can't change it anymore
 void CloseRound()
 {
 	g_bRoundLive = false;
@@ -482,7 +469,6 @@ void CloseRound()
 
 void InjectBonusAsDefibPenalty(int bonus)
 {
-	// Logical index of the team that played survivors this round
 	int team = GameRules_GetProp("m_bAreTeamsFlipped") ? 1 : 0;
 
 	// Keep the real defib penalty: pretend 1 defib was used, with a penalty
@@ -517,10 +503,6 @@ void SetDefibPenaltySilent(int value)
 	g_cvDefibPenalty.Flags = flags;
 }
 
-// ---------------------------------------------------------------------------
-// Chat
-// ---------------------------------------------------------------------------
-
 void FormatAmount(int client, int amount, char[] buffer, int maxlen)
 {
 	if (amount > 0)
@@ -528,7 +510,7 @@ void FormatAmount(int client, int amount, char[] buffer, int maxlen)
 	else if (amount < 0)
 		Format(buffer, maxlen, "%T", "Amount_Negative", client, -amount);
 	else
-		Format(buffer, maxlen, "%T", "Amount_Max", client); // Only reached when the bonus is already at the max
+		Format(buffer, maxlen, "%T", "Amount_Max", client);
 }
 
 void AnnounceEvent(RockBonusEvent event, int client, int points)
@@ -557,7 +539,6 @@ void SaveRoundResult(int round)
 	g_iResultHits[round]   = g_iEventCount[RockBonus_HitSurvivor];
 }
 
-// Shows every round of this map up to lastRound (round 2 also shows round 1)
 void AnnounceSummary(int lastRound)
 {
 	int mode = g_cvSummary.IntValue;
@@ -592,7 +573,6 @@ void AnnounceSummary(int lastRound)
 
 void PrintRoundResult(int client, int round)
 {
-	// "150/400", or just "150" without a max
 	char value[64];
 	if (g_iResultMax[round] > 0 && g_bResultLost[round])
 		FormatEx(value, sizeof(value), "{green}%d{default}/{olive}%d{default}", g_iResultBonus[round], g_iResultMax[round]);
@@ -621,10 +601,6 @@ void FormatCount(int client, int count, const char[] one, const char[] many, cha
 		Format(buffer, maxlen, "%T", many, client, count);
 }
 
-// ---------------------------------------------------------------------------
-// Natives
-// ---------------------------------------------------------------------------
-
 any Native_GetRoundBonus(Handle plugin, int numParams)
 {
 	return g_iRoundBonus;
@@ -639,9 +615,10 @@ any Native_GetEventCount(Handle plugin, int numParams)
 	return g_iEventCount[event];
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+bool IsRock(int entity)
+{
+	return entity > MaxClients && entity <= MAX_EDICTS && g_bRockTracked[entity];
+}
 
 bool IsSurvivor(int client)
 {

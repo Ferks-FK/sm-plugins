@@ -11,8 +11,8 @@ Versus plugin that gives the survivor team a score bonus for every Tank rock the
 | `l4d2_rock_bonus_hit_points` | 25 | Points taken when a rock hits a survivor (0 = disabled) |
 | `l4d2_rock_bonus_max` | 400 | Maximum bonus per round (0 = no limit) |
 | `l4d2_rock_bonus_count_bots` | 1 | Events involving bots also count |
-| `l4d2_rock_bonus_require_safe` | 0 | Only give the bonus if the survivors reach the saferoom (or escape in the finale) |
-| `l4d2_rock_bonus_summary` | 1 | End of round summary: 0 = off, 1 = always, 2 = only if events happened |
+| `l4d2_rock_bonus_require_safe` | 1 | Only give the bonus if the survivors reach the saferoom (or escape in the finale) |
+| `l4d2_rock_bonus_summary` | 2 | End of round summary: 0 = off, 1 = always, 2 = only if events happened |
 
 ## API
 
@@ -28,6 +28,11 @@ Include `l4d2_rock_bonus.inc` (library `l4d2_rock_bonus`).
 Events: `RockBonus_Skeet`, `RockBonus_HitSurvivor`.
 
 ## Changelog
+
+### v1.0.1
+
+- Fixed points being taken when a rock hits a survivor who takes no damage.
+- Fixed broken rocks sometimes not counting: flying through a trigger or a dropped item voided the rock, explosions were ignored, and with `l4d2_rock_bonus_count_bots 0` a bot's last shot took the credit from the player.
 
 ### v1.0.0
 
