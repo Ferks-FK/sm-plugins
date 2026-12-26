@@ -38,20 +38,18 @@ char g_sForced[MAXPLAYERS + 1][PLATFORM_MAX_PATH];
 int g_iOverlay[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
 int g_iStock[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
 int g_iOwner[2049];
+bool g_bStockCopy[2049];
 
-// The faint plugin uses the same names on its ragdoll props, so the filter covers both.
-#define NAME_SKIN  "survivor_skin_overlay"
-#define NAME_STOCK "survivor_skin_stock"
-#define KIND_SKIN  1
-#define KIND_STOCK 2
-int g_iKind[2049];
+// Entity wearing the skin in place of the player (faint ragdoll, emote prop).
+int g_iBody[MAXPLAYERS + 1] = {INVALID_ENT_REFERENCE, ...};
+bool g_bEmoteBody[MAXPLAYERS + 1];
 
 public Plugin myinfo =
 {
 	name = "[L4D2] Survivor Skins (overlay)",
 	author = "Ferks-FK",
 	description = "Alternative survivor outfits drawn over the stock model",
-	version = "1.1.0",
+	version = "1.2.0",
 	url = ""
 };
 
@@ -62,6 +60,7 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max
 		strcopy(error, err_max, "This plugin only runs on Left 4 Dead 2.");
 		return APLRes_SilentFailure;
 	}
+	CreateNative("SurvivorSkins_SetBody", Native_SetBody);
 	return APLRes_Success;
 }
 
@@ -118,32 +117,6 @@ public void OnConfigsExecuted()
 			Apply(i);
 		}
 	SetEyeTrackingTimer(g_cvFaceAutoLook.BoolValue);
-}
-
-public void OnEntityCreated(int entity, const char[] classname)
-{
-	if (entity > 0 && entity < sizeof(g_iKind) && StrEqual(classname, "commentary_dummy"))
-		SDKHook(entity, SDKHook_SpawnPost, OnDummySpawned);
-}
-
-public void OnEntityDestroyed(int entity)
-{
-	if (entity > 0 && entity < sizeof(g_iKind))
-	{
-		g_iKind[entity] = 0;
-		g_iOwner[entity] = 0;
-	}
-}
-
-// The name is already set here (DispatchKeyValue runs before DispatchSpawn).
-public void OnDummySpawned(int entity)
-{
-	char name[32];
-	GetEntPropString(entity, Prop_Data, "m_iName", name, sizeof(name));
-	int kind = StrEqual(name, NAME_SKIN) ? KIND_SKIN : StrEqual(name, NAME_STOCK) ? KIND_STOCK : 0;
-	g_iKind[entity] = kind;
-	if (kind)
-		SDKHook(entity, SDKHook_SetTransmit, OnOverlayTransmit);
 }
 
 public void OnClientPutInServer(int client)
@@ -244,7 +217,8 @@ public Action Cmd_SetSkin(int client, int args)
 	return Plugin_Handled;
 }
 
-public void OnClientDisconnect(int client)
+// Post: other plugins may still return the skin to the player in OnClientDisconnect.
+public void OnClientDisconnect_Post(int client)
 {
 	g_sForced[client][0] = '\0';
 	g_bNoDl[client] = false;
@@ -476,7 +450,60 @@ public Action Timer_DeathModel(Handle timer, DataPack pack)
 	return Plugin_Stop;
 }
 
-void Apply(int client)
+/**
+ * Draws the player's skin on another entity, e.g. a ragdoll that replaces the player.
+ * Skin changes made meanwhile are applied when the skin returns to the player.
+ *
+ * native int SurvivorSkins_SetBody(int client, int body);
+ *
+ * @param client    Client index
+ * @param body      Entity that uses the player's stock model or skeleton; the client index returns the skin to the player
+ * @return          Skin entity, or 0 if the player has no skin
+ */
+public int Native_SetBody(Handle plugin, int numParams)
+{
+	int client = GetNativeCell(1);
+	int body = GetNativeCell(2);
+	if (client < 1 || client > MaxClients || !IsClientInGame(client))
+		return ThrowNativeError(SP_ERROR_NATIVE, "Client %d is not in game", client);
+	if (!IsValidEntity(body))
+		return ThrowNativeError(SP_ERROR_NATIVE, "Entity %d is invalid", body);
+	return SetBody(client, body);
+}
+
+int SetBody(int client, int body)
+{
+	g_iBody[client] = INVALID_ENT_REFERENCE;
+	g_bEmoteBody[client] = false;
+	if (!IsPlayerAlive(client)) // player_death still reads the skin from the overlay
+		return 0;
+	RemoveOverlay(client);
+	if (body != client)
+		g_iBody[client] = EntIndexToEntRef(body);
+	Apply(client, true);
+	int ent = EntRefToEntIndex(g_iOverlay[client]);
+	return ent == -1 ? 0 : ent;
+}
+
+// Forward from fnemotes_near: the player is parented to the prop that dances.
+public void fnemotes_OnEmote(int client)
+{
+	if (client < 1 || client > MaxClients || !IsClientInGame(client))
+		return;
+	int prop = GetEntPropEnt(client, Prop_Send, "moveparent");
+	if (prop <= MaxClients || prop == EntRefToEntIndex(g_iBody[client]))
+		return;
+	SetBody(client, prop);
+	g_bEmoteBody[client] = true;
+}
+
+bool BodyGone(int client)
+{
+	int body = EntRefToEntIndex(g_iBody[client]);
+	return body == -1 || (g_bEmoteBody[client] && GetEntPropEnt(client, Prop_Send, "moveparent") != body);
+}
+
+void Apply(int client, bool moving = false)
 {
 	if (!IsClientInGame(client) || !IsPlayerAlive(client))
 	{
@@ -490,6 +517,9 @@ void Apply(int client)
 		return;
 	}
 
+	if (!moving && g_iBody[client] != INVALID_ENT_REFERENCE)
+		return;
+
 	// Restore the stock model if a previous model-swap version left a skin applied.
 	char model[PLATFORM_MAX_PATH], original[PLATFORM_MAX_PATH], target[PLATFORM_MAX_PATH];
 	g_aOriginal.GetString(idx, original, sizeof(original));
@@ -501,7 +531,8 @@ void Apply(int client)
 	GetSkin(client, target, sizeof(target));
 	if (!target[0] || !HasSkin(idx, target))
 	{
-		RemoveOverlay(client);
+		if (!moving) // keep the body, so a skin chosen meanwhile waits for the player
+			RemoveOverlay(client);
 		return;
 	}
 
@@ -515,7 +546,7 @@ void Apply(int client)
 		RemoveOverlay(client);
 	}
 
-	ent = CreateOverlay(client, target, NAME_SKIN);
+	ent = CreateOverlay(client, target, false);
 	if (ent == -1)
 		return;
 	g_iOverlay[client] = EntIndexToEntRef(ent);
@@ -529,65 +560,58 @@ void Apply(int client)
 			SetEntPropFloat(ent, Prop_Send, "m_flexWeight", 0.5, 51);
 		}
 	}
-	ent = CreateOverlay(client, original, NAME_STOCK);
+	ent = CreateOverlay(client, original, true);
 	if (ent != -1)
 		g_iStock[client] = EntIndexToEntRef(ent);
-	HidePlayer(client);
+	Hide(client);
+	int body = EntRefToEntIndex(g_iBody[client]);
+	if (body != -1 && GetEntityRenderMode(body) != RENDER_NONE)
+		Hide(body);
 }
 
-// Create a bonemerged commentary_dummy overlay parented to the survivor.
+// Create a bonemerged commentary_dummy overlay parented to the survivor or to its current body.
 
-int CreateOverlay(int client, const char[] model, const char[] name)
+int CreateOverlay(int client, const char[] model, bool stockCopy)
 {
 	int ent = CreateEntityByName("commentary_dummy");
 	if (ent == -1)
 		return -1;
 	DispatchKeyValue(ent, "model", model);
-	DispatchKeyValue(ent, "targetname", name);
 	DispatchSpawn(ent);
 	SetVariantString("!activator");
-	AcceptEntityInput(ent, "SetParent", client);
+	int body = EntRefToEntIndex(g_iBody[client]);
+	AcceptEntityInput(ent, "SetParent", body == -1 ? client : body);
 	SetEntityMoveType(ent, MOVETYPE_NONE);
 	SetEntProp(ent, Prop_Send, "m_fEffects", EF_BONEMERGE | EF_BONEMERGE_FASTCULL | EF_PARENT_ANIMATES);
 	SetEntProp(ent, Prop_Send, "m_usSolidFlags", GetEntProp(ent, Prop_Send, "m_usSolidFlags") | 0x0004); // FSOLID_NOT_SOLID
 	TeleportEntity(ent, view_as<float>({0.0, 0.0, 0.0}), view_as<float>({0.0, 0.0, 0.0}), NULL_VECTOR);
 	g_iOwner[ent] = client;
+	g_bStockCopy[ent] = stockCopy;
+	SDKHook(ent, SDKHook_SetTransmit, OnOverlayTransmit);
 	return ent;
 }
 
-// Emotes parent survivors to prop_dynamic entities; detect that parent to avoid overlay flicker.
-
-bool Emoting(int client)
-{
-	int parent = GetEntPropEnt(client, Prop_Send, "moveparent");
-	if (parent <= MaxClients || !IsValidEntity(parent))
-		return false;
-	char cls[32];
-	GetEntityClassname(parent, cls, sizeof(cls));
-	return StrEqual(cls, "prop_dynamic");
-}
-
 // Alpha 0 preserves the native health outline for infected players.
-// Red 254 marks players hidden by this plugin; the faint plugin uses 255.
+// Red 254 marks entities hidden by this plugin; the faint plugin uses 255.
 #define MARK_R 254
 
-void HidePlayer(int client)
+void Hide(int entity)
 {
-	SetEntityRenderMode(client, RENDER_TRANSALPHA);
-	SetEntityRenderColor(client, MARK_R, 255, 255, 0);
+	SetEntityRenderMode(entity, RENDER_TRANSALPHA);
+	SetEntityRenderColor(entity, MARK_R, 255, 255, 0);
 }
 
-bool HiddenByUs(int client)
+bool HiddenByUs(int entity)
 {
 	int r, g, b, a;
-	GetEntityRenderColor(client, r, g, b, a);
-	return r == MARK_R && a == 0 && GetEntityRenderMode(client) == RENDER_TRANSALPHA;
+	GetEntityRenderColor(entity, r, g, b, a);
+	return r == MARK_R && a == 0 && GetEntityRenderMode(entity) == RENDER_TRANSALPHA;
 }
 
-void ShowPlayer(int client)
+void Show(int entity)
 {
-	SetEntityRenderMode(client, RENDER_NORMAL);
-	SetEntityRenderColor(client, 255, 255, 255, 255);
+	SetEntityRenderMode(entity, RENDER_NORMAL);
+	SetEntityRenderColor(entity, 255, 255, 255, 255);
 }
 
 void RemoveOverlay(int client)
@@ -600,8 +624,12 @@ void RemoveOverlay(int client)
 		RemoveEntity(ent);
 	g_iOverlay[client] = INVALID_ENT_REFERENCE;
 	g_iStock[client] = INVALID_ENT_REFERENCE;
+	ent = EntRefToEntIndex(g_iBody[client]);
+	if (ent != -1 && HiddenByUs(ent))
+		Show(ent);
+	g_iBody[client] = INVALID_ENT_REFERENCE;
 	if (client > 0 && IsClientInGame(client) && HiddenByUs(client))
-		ShowPlayer(client);
+		Show(client);
 }
 
 void UpdateOverlayViewTarget(int owner, int target)
@@ -710,31 +738,31 @@ public Action Timer_Check(Handle timer)
 {
 	for (int i = 1; i <= MaxClients; i++)
 	{
-		if (g_iOverlay[i] == INVALID_ENT_REFERENCE || !IsClientInGame(i))
+		if (!IsClientInGame(i))
+			continue;
+		if (g_iBody[i] != INVALID_ENT_REFERENCE && BodyGone(i))
+			SetBody(i, i);
+		if (g_iOverlay[i] == INVALID_ENT_REFERENCE)
 			continue;
 		int ent = EntRefToEntIndex(g_iOverlay[i]);
 		if (ent == -1) // removed by round end or another plugin: recreate if still needed
 		{
+			int body = EntRefToEntIndex(g_iBody[i]);
 			RemoveOverlay(i);
-			Apply(i);
+			SetBody(i, body == -1 ? i : body);
 			continue;
 		}
-		// Show the stock model during emotes because the game may draw it despite hidden render settings.
-		
+		if (g_iBody[i] != INVALID_ENT_REFERENCE)
+			continue;
+
 		bool hide;
-		if (Emoting(i))
-		{
-			hide = true;
-			if (HiddenByUs(i))
-				ShowPlayer(i);
-		}
-		else if (!HiddenByUs(i))
+		if (!HiddenByUs(i))
 		{
 			int r, g, b, a;
 			GetEntityRenderColor(i, r, g, b, a);
 			hide = a == 0;
 			if (!hide)
-				HidePlayer(i);
+				Hide(i);
 		}
 		SetNoDraw(ent, hide);
 		SetNoDraw(EntRefToEntIndex(g_iStock[i]), hide);
@@ -789,11 +817,9 @@ public Action Hook_NormalSound(int clients[MAXPLAYERS], int &numClients, char sa
 public Action OnOverlayTransmit(int entity, int viewer)
 {
 	// Clients that block downloads get the stock copy instead of the skin.
-	if (g_bNoDl[viewer] != (g_iKind[entity] == KIND_STOCK))
+	if (g_bNoDl[viewer] != g_bStockCopy[entity])
 		return Plugin_Handled;
 	int owner = g_iOwner[entity];
-	if (!owner) // faint ragdoll
-		return Plugin_Continue;
 	// Hide the overlay from its owner in first person to prevent it appearing in the camera.
 	
 	if (viewer == owner)
