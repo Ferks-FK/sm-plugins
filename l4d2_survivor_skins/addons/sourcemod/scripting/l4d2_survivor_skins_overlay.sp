@@ -25,8 +25,9 @@ enum struct Skin
 StringMap g_mModel;
 ArrayList g_aOriginal;
 ArrayList g_aSkins;
+ArrayList g_aCookies; // one saved choice per character
 
-Cookie g_cSkin;
+Cookie g_cOldSkin; // 1.2.0 and older kept a single choice for all survivors
 #define PREVIEW_TIME 5.0
 float g_fPreviewUntil[MAXPLAYERS + 1];
 ConVar g_cvNoDl;
@@ -48,8 +49,8 @@ public Plugin myinfo =
 {
 	name = "[L4D2] Survivor Skins (overlay)",
 	author = "Ferks-FK",
-	description = "Alternative survivor outfits drawn over the stock model",
-	version = "1.2.0",
+	description = "Alternative survivor and infected outfits drawn over the stock model",
+	version = "1.3.0",
 	url = ""
 };
 
@@ -71,7 +72,8 @@ public void OnPluginStart()
 	g_mModel = new StringMap();
 	g_aOriginal = new ArrayList(ByteCountToCells(PLATFORM_MAX_PATH));
 	g_aSkins = new ArrayList();
-	g_cSkin = new Cookie("l4d2_survivor_skin_model", "Chosen skin model", CookieAccess_Private);
+	g_aCookies = new ArrayList();
+	g_cOldSkin = new Cookie("l4d2_survivor_skin_model", "Chosen skin model", CookieAccess_Private);
 	g_cvNoDl = CreateConVar("sm_skin_nodownload_action", "1", "Clients that block server downloads: 0 = nothing, 1 = can't use a skin, 2 = kicked on join", _, true, 0.0, true, 2.0);
 	g_cvFaceAutoLook = CreateConVar("sm_skin_face_auto_look", "1", "Enable continuous eye tracking for survivor skin overlays", _, true, 0.0, true, 1.0);
 	g_cvFaceAutoLook.AddChangeHook(OnFaceAutoLookChanged);
@@ -79,7 +81,7 @@ public void OnPluginStart()
 	AutoExecConfig(true, "l4d2_survivor_skins");
 
 	AddNormalSoundHook(Hook_NormalSound);
-	RegConsoleCmd("sm_skin", Cmd_Skin, "Opens the survivor skin menu");
+	RegConsoleCmd("sm_skin", Cmd_Skin, "Opens the skin menu");
 	RegAdminCmd("sm_skin_reload", Cmd_Reload, ADMFLAG_CONFIG, "Reloads configs/survivor_skins.cfg");
 	RegAdminCmd("sm_setskin", Cmd_SetSkin, ADMFLAG_GENERIC, "sm_setskin <target> <number> - forces a skin on a player/bot (0 = remove)");
 
@@ -99,7 +101,10 @@ public void OnPluginEnd()
 	SetEyeTrackingTimer(false);
 	for (int i = 1; i <= MaxClients; i++)
 		if (IsClientInGame(i))
+		{
+			EndPreview(i); // the infected camera does not end by itself
 			RemoveOverlay(i);
+		}
 }
 
 public void OnMapStart()
@@ -114,6 +119,7 @@ public void OnConfigsExecuted()
 		if (IsClientInGame(i))
 		{
 			QueryDownloads(i);
+			MoveOldChoice(i);
 			Apply(i);
 		}
 	SetEyeTrackingTimer(g_cvFaceAutoLook.BoolValue);
@@ -232,8 +238,11 @@ void LoadConfig()
 	{
 		ArrayList old = g_aSkins.Get(i);
 		delete old;
+		Cookie cookie = g_aCookies.Get(i);
+		delete cookie; // only the handle; saved values stay
 	}
 	g_aSkins.Clear();
+	g_aCookies.Clear();
 	g_aOriginal.Clear();
 	g_mModel.Clear();
 
@@ -285,6 +294,7 @@ void LoadConfig()
 
 			g_aOriginal.PushString(original);
 			g_aSkins.Push(skins);
+			g_aCookies.Push(CharacterCookie(original));
 			g_mModel.SetValue(original, idx);
 		}
 		while (kv.GotoNextKey());
@@ -305,6 +315,34 @@ void LoadConfig()
 		while (kv.GotoNextKey(false));
 	}
 	delete kv;
+}
+
+// "models/survivors/survivor_gambler.mdl" -> "skin_survivor_gambler"
+Cookie CharacterCookie(const char[] original)
+{
+	char name[31]; // clientprefs limit
+	FormatEx(name, sizeof(name), "skin_%s", original[FindCharInString(original, '/', true) + 1]);
+	ReplaceString(name, sizeof(name), ".mdl", "");
+	return new Cookie(name, "Chosen skin for this character", CookieAccess_Private);
+}
+
+void SaveSkin(int client, int idx, const char[] model)
+{
+	Cookie cookie = g_aCookies.Get(idx);
+	cookie.Set(client, model);
+}
+
+void MoveOldChoice(int client)
+{
+	if (IsFakeClient(client) || !AreClientCookiesCached(client))
+		return;
+	char model[PLATFORM_MAX_PATH];
+	g_cOldSkin.Get(client, model, sizeof(model));
+	int idx;
+	if (!model[0] || !g_mModel.GetValue(model, idx))
+		return;
+	SaveSkin(client, idx, model);
+	g_cOldSkin.Set(client, "");
 }
 
 public void Event_Player(Event event, const char[] name, bool dontBroadcast)
@@ -344,31 +382,39 @@ public Action Timer_Apply(Handle timer, int userid)
 
 public void OnClientCookiesCached(int client)
 {
+	MoveOldChoice(client);
 	if (IsClientInGame(client))
 		Apply(client); // cookies usually arrive after the first spawn
 }
 
-void GetSkin(int client, char[] buffer, int maxlen)
+void GetSkin(int client, int idx, char[] buffer, int maxlen)
 {
 	buffer[0] = '\0';
-	if (SkinBlocked(client))
+	if (SkinBlocked(client) || GetEntProp(client, Prop_Send, "m_isGhost")) // survivors must not see ghosts
 		return;
-	if (g_sForced[client][0])
+	if (HasSkin(idx, g_sForced[client]))
 	{
 		strcopy(buffer, maxlen, g_sForced[client]);
 		return;
 	}
 	if (!IsFakeClient(client) && AreClientCookiesCached(client))
-		g_cSkin.Get(client, buffer, maxlen);
+	{
+		Cookie cookie = g_aCookies.Get(idx);
+		cookie.Get(client, buffer, maxlen);
+	}
 }
 
 int ModelIndex(int client)
 {
-	if (GetClientTeam(client) != 2)
+	int team = GetClientTeam(client);
+	if (team != 2 && team != 3)
 		return -1;
 	char model[PLATFORM_MAX_PATH];
 	GetClientModel(client, model, sizeof(model));
 	StrLower(model);
+	if (team == 3 && StrContains(model, "/infected/") == -1) // still has the survivor model from before the team change
+		return -1;
+	ReplaceString(model, sizeof(model), "_l4d1.mdl", ".mdl"); // infected of the L4D1 campaigns
 	int idx;
 	return g_mModel.GetValue(model, idx) ? idx : -1;
 }
@@ -391,8 +437,12 @@ public void Event_Remove(Event event, const char[] name, bool dontBroadcast)
 	int client = GetClientOfUserId(event.GetInt("userid"));
 	if (!client)
 		return;
+	EndPreview(client);
 	int ent = EntRefToEntIndex(g_iOverlay[client]);
-	if (ent != -1 && StrEqual(name, "player_death") && GetClientTeam(client) == 2)
+	bool skinBody = ent != -1 && StrEqual(name, "player_death") && !AnyoneBlocksDownloads();
+	if (skinBody && GetClientTeam(client) == 3)
+		SkinInfectedBody(client, GetEntProp(ent, Prop_Send, "m_nModelIndex"));
+	else if (skinBody && GetClientTeam(client) == 2)
 	{
 		// Death models have no attached weapons, so their model can be replaced directly.
 		DataPack pack = new DataPack();
@@ -403,6 +453,40 @@ public void Event_Remove(Event event, const char[] name, bool dontBroadcast)
 		CreateTimer(0.1, Timer_DeathModel, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
 	}
 	RemoveOverlay(client);
+}
+
+// Everyone gets the same dead body, and these players would see ERROR instead of the skin.
+bool AnyoneBlocksDownloads()
+{
+	for (int i = 1; i <= MaxClients; i++)
+		if (g_bNoDl[i])
+			return true;
+	return false;
+}
+
+// The game made the body just before player_death. Changing its model keeps the game's own physics.
+void SkinInfectedBody(int client, int skin)
+{
+	int body = GetEntPropEnt(client, Prop_Send, "m_hRagdoll");
+	if (body == -1)
+		return;
+
+	DataPack pack;
+	CreateDataTimer(0.5, Timer_RestoreModelIndex, pack, TIMER_FLAG_NO_MAPCHANGE);
+	pack.WriteCell(GetClientUserId(client));
+	pack.WriteCell(skin);
+	pack.WriteCell(GetEntProp(client, Prop_Send, "m_nModelIndex"));
+	SetEntProp(body, Prop_Send, "m_nModelIndex", skin);
+	SetEntProp(client, Prop_Send, "m_nModelIndex", skin); // game clients may read it from the dead player
+}
+
+public Action Timer_RestoreModelIndex(Handle timer, DataPack pack)
+{
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	if (client && GetEntProp(client, Prop_Send, "m_nModelIndex") == pack.ReadCell()) // not changed by a respawn yet
+		SetEntProp(client, Prop_Send, "m_nModelIndex", pack.ReadCell());
+	return Plugin_Stop;
 }
 
 public Action Timer_DeathModel(Handle timer, DataPack pack)
@@ -493,8 +577,34 @@ public void fnemotes_OnEmote(int client)
 	int prop = GetEntPropEnt(client, Prop_Send, "moveparent");
 	if (prop <= MaxClients || prop == EntRefToEntIndex(g_iBody[client]))
 		return;
-	SetBody(client, prop);
+	int skin = SetBody(client, prop);
 	g_bEmoteBody[client] = true;
+	if (GetClientTeam(client) != 3)
+		return;
+	EndPreview(client, false); // the emote uses the same camera and resets it
+	if (!skin)
+		return;
+
+	// Infected can't see their own model, so the emotes plugin gives the dancer a stock copy.
+	int copy = -1;
+	char name[16];
+	while ((copy = FindEntityByClassname(copy, "commentary_dummy")) != -1)
+	{
+		GetEntPropString(copy, Prop_Data, "m_iName", name, sizeof(name));
+		if (StrEqual(name, "emote_skin") && GetEntPropEnt(copy, Prop_Send, "m_hOwnerEntity") == client)
+			Hide(copy);
+	}
+}
+
+// Forwards from left4dhooks: skins come off with ghost mode and return at the spawn.
+public void L4D_OnEnterGhostState(int client)
+{
+	Apply(client);
+}
+
+public void L4D_OnMaterializeFromGhost(int client)
+{
+	Apply(client);
 }
 
 bool BodyGone(int client)
@@ -520,15 +630,9 @@ void Apply(int client, bool moving = false)
 	if (!moving && g_iBody[client] != INVALID_ENT_REFERENCE)
 		return;
 
-	// Restore the stock model if a previous model-swap version left a skin applied.
 	char model[PLATFORM_MAX_PATH], original[PLATFORM_MAX_PATH], target[PLATFORM_MAX_PATH];
-	g_aOriginal.GetString(idx, original, sizeof(original));
-	GetClientModel(client, model, sizeof(model));
-	StrLower(model);
-	if (!StrEqual(model, original))
-		SetEntityModel(client, original);
-
-	GetSkin(client, target, sizeof(target));
+	GetClientModel(client, original, sizeof(original));
+	GetSkin(client, idx, target, sizeof(target));
 	if (!target[0] || !HasSkin(idx, target))
 	{
 		if (!moving) // keep the body, so a skin chosen meanwhile waits for the player
@@ -569,7 +673,7 @@ void Apply(int client, bool moving = false)
 		Hide(body);
 }
 
-// Create a bonemerged commentary_dummy overlay parented to the survivor or to its current body.
+// Create a bonemerged commentary_dummy overlay parented to the player or to its current body.
 
 int CreateOverlay(int client, const char[] model, bool stockCopy)
 {
@@ -717,7 +821,7 @@ public Action Timer_UpdateViewTargets(Handle timer)
 {
 	for (int owner = 1; owner <= MaxClients; owner++)
 	{
-		if (!IsClientInGame(owner))
+		if (!IsClientInGame(owner) || GetClientTeam(owner) != 2) // nobody notices the eyes of infected
 			continue;
 		int overlay = EntRefToEntIndex(g_iOverlay[owner]);
 		if (overlay == -1 || !HasEntProp(overlay, Prop_Send, "m_viewtarget"))
@@ -834,7 +938,10 @@ public Action OnOverlayTransmit(int entity, int viewer)
 
 bool ThirdPerson(int client)
 {
-	if (GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") > GetGameTime())
+	if (g_bEmoteBody[client] && g_iBody[client] != INVALID_ENT_REFERENCE)
+		return true;
+	// Infected ignore m_TimeForceExternalView.
+	if (GetClientTeam(client) == 3 ? g_fPreviewUntil[client] != 0.0 : GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") > GetGameTime())
 		return true;
 	// Avoid m_iObserverMode here; it can remain set briefly after a player takes
 	// over a bot.
@@ -842,7 +949,7 @@ bool ThirdPerson(int client)
 		return true;
 	if (GetEntProp(client, Prop_Send, "m_isHangingFromLedge"))
 		return true;
-	static const char props[][] = {"m_pummelAttacker", "m_carryAttacker", "m_pounceAttacker", "m_jockeyAttacker", "m_reviveTarget"};
+	static const char props[][] = {"m_pummelAttacker", "m_carryAttacker", "m_pounceAttacker", "m_jockeyAttacker", "m_reviveTarget", "m_pounceVictim"};
 	for (int i = 0; i < sizeof(props); i++)
 		if (GetEntPropEnt(client, Prop_Send, props[i]) > 0)
 			return true;
@@ -929,7 +1036,9 @@ void ShowSkinMenu(int client, int first = 0)
 	char def[64];
 	FormatEx(def, sizeof(def), "%T", "Default", client);
 	menu.SetTitle("%T", "Menu Title", client);
-	menu.AddItem("", def);
+	char original[PLATFORM_MAX_PATH];
+	g_aOriginal.GetString(idx, original, sizeof(original));
+	menu.AddItem(original, def);
 
 	ArrayList skins = g_aSkins.Get(idx);
 	Skin s;
@@ -947,6 +1056,23 @@ void Preview(int client)
 	if (!IsPlayerAlive(client))
 		return;
 	float until = GetGameTime() + PREVIEW_TIME;
+	if (GetClientTeam(client) == 3)
+	{
+		// Without a skin (also as a ghost) there is nothing to see: infected don't draw their own model.
+		if (EntRefToEntIndex(g_iOverlay[client]) == -1)
+		{
+			EndPreview(client);
+			return;
+		}
+		// Same camera as the emotes plugin. Leave it alone if something else already moved it.
+		if (g_fPreviewUntil[client] == 0.0 && (ThirdPerson(client) || GetEntProp(client, Prop_Send, "m_iObserverMode") != 0))
+			return;
+		SetEntPropEnt(client, Prop_Send, "m_hObserverTarget", client);
+		SetEntProp(client, Prop_Send, "m_iObserverMode", 1);
+		SetEntProp(client, Prop_Send, "m_bDrawViewmodel", 0); // this camera keeps drawing the hands
+		g_fPreviewUntil[client] = until;
+		return;
+	}
 	if (GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") < until)
 	{
 		SetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView", until);
@@ -954,16 +1080,39 @@ void Preview(int client)
 	}
 }
 
-// Cancel the preview when the player attacks or jumps.
+void EndPreview(int client, bool resetCamera = true)
+{
+	float until = g_fPreviewUntil[client];
+	g_fPreviewUntil[client] = 0.0;
+	if (until == 0.0)
+		return;
+	if (GetClientTeam(client) != 3)
+	{
+		// Only undo our own preview.
+		if (GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") == until)
+			SetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView", 0.0);
+		return;
+	}
+	SetEntProp(client, Prop_Send, "m_bDrawViewmodel", 1);
+	// The camera of a dead player belongs to the game.
+	if (resetCamera && IsPlayerAlive(client) && GetEntProp(client, Prop_Send, "m_iObserverMode") == 1)
+	{
+		SetEntPropEnt(client, Prop_Send, "m_hObserverTarget", -1);
+		SetEntProp(client, Prop_Send, "m_iObserverMode", 0);
+	}
+}
+
+// Cancel the preview when the player attacks or jumps. Infected must also stand still, as in emotes.
 
 public void OnPlayerRunCmdPost(int client, int buttons, int impulse, const float vel[3], const float angles[3], int weapon, int subtype, int cmdnum, int tickcount, int seed, const int mouse[2])
 {
-	if (g_fPreviewUntil[client] == 0.0 || !(buttons & (IN_ATTACK | IN_ATTACK2 | IN_JUMP)))
+	if (g_fPreviewUntil[client] == 0.0)
 		return;
-	// Only undo our own preview.
-	if (GetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView") == g_fPreviewUntil[client])
-		SetEntPropFloat(client, Prop_Send, "m_TimeForceExternalView", 0.0);
-	g_fPreviewUntil[client] = 0.0;
+	int cancel = IN_ATTACK | IN_ATTACK2 | IN_JUMP;
+	if (GetClientTeam(client) == 3)
+		cancel |= IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT;
+	if (buttons & cancel || GetGameTime() >= g_fPreviewUntil[client])
+		EndPreview(client);
 }
 
 public int Menu_Skin(Menu menu, MenuAction action, int client, int item)
@@ -972,7 +1121,10 @@ public int Menu_Skin(Menu menu, MenuAction action, int client, int item)
 	{
 		char info[PLATFORM_MAX_PATH], name[64];
 		menu.GetItem(item, info, sizeof(info), _, name, sizeof(name));
-		g_cSkin.Set(client, info);
+		int idx;
+		if (!g_mModel.GetValue(info, idx)) // config reloaded while the menu was open
+			return 0;
+		SaveSkin(client, idx, info);
 		g_sForced[client][0] = '\0'; // the player's own choice beats the admin's
 		Apply(client);
 		Preview(client);

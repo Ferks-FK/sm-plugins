@@ -1,4 +1,4 @@
-Alternative outfits (skins) for the survivors, chosen by each player with `!skin`.
+Alternative outfits (skins) for the survivors and the Hunter, chosen by each player with `!skin`.
 
 The skin is drawn over the stock model (same technique as [Lux's Model Changer](https://github.com/LuxLuma/Luxs-Model-Changer)), so held weapons never float. Skins are set in `configs/survivor_skins.cfg` and need FastDL.
 
@@ -7,7 +7,8 @@ Installation
 1. Copy `addons/sourcemod/` into the server's `left4dead2/` directory.
 2. Copy this plugin's `models/` and `materials/` folders into `left4dead2/`, preserving their directory structure.
 3. If the server uses FastDL, copy the same model and material files to the FastDL mirror at matching paths.
-4. The included config lists seven skins: Coach (Petista), Rochelle (Doña Pepa), Ellis (Brasil and Bolsonaro), and Nick (Messi, Maradona and Dr. Livesey).
+4. The included config lists eight skins: Coach (Petista), Rochelle (Doña Pepa), Ellis (Brasil and Bolsonaro), Nick (Messi, Maradona and Dr. Livesey), and Hunter (L4D1, a model that comes with the game).
+5. Infected skins need [left4dhooks](https://forums.alliedmods.net/showthread.php?t=321696), so ghosts never show a skin.
 
 Convars
 ------
@@ -22,6 +23,14 @@ Commands
 
 Changelog
 ------
+
+### V1.3.0 (26-Dec-2026)
+
+- Added skins for the Hunter, starting with his Left 4 Dead 1 look. The skin stays on during emotes and on the dead body.
+- Ghosts never show a skin. Hunters see their own skin only in third person: in the menu preview (while standing still), pouncing on someone, staggering or doing an emote.
+- While a client that blocks downloads is on the server, dead bodies keep the stock look. Before, that client could see ERROR on dead survivors.
+- Each character now keeps its own saved skin. Choosing one for Ellis no longer erases the one chosen for Nick.
+- Skins that were already saved are kept.
 
 ### V1.2.0 (25-Dec-2026)
 

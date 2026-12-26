@@ -14,9 +14,9 @@
 	}
 	"No Skins"
 	{
-		"en"		"Your survivor has no skins."
-		"pt"		"Seu sobrevivente não tem skins configuradas."
-		"es"		"Tu superviviente no tiene skins configuradas."
+		"en"		"Your character has no skins."
+		"pt"		"Seu personagem não tem skins configuradas."
+		"es"		"Tu personaje no tiene skins configuradas."
 	}
 	"Cookies Loading"
 	{
@@ -59,9 +59,9 @@
 	"Target No Skins"
 	{
 		"#format"	"{1:N}"
-		"en"		"{1}: this survivor has no skins."
-		"pt"		"{1}: esse sobrevivente não tem skins configuradas."
-		"es"		"{1}: este superviviente no tiene skins configuradas."
+		"en"		"{1}: this character has no skins."
+		"pt"		"{1}: esse personagem não tem skins configuradas."
+		"es"		"{1}: este personaje no tiene skins configuradas."
 	}
 	"Admin Skin Removed"
 	{
