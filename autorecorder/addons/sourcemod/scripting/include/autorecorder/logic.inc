@@ -719,17 +719,15 @@ public void Event_round_start(Event event, const char[] name, bool dontBroadcast
 
 // ─── SourceTV Manager ────────────────────────────────────────────────────────
 
-public int SourceTV_OnStartRecording(int instance, const char[] filename)
+public void SourceTV_OnStartRecording(int instance, const char[] filename)
 {
     SourceTV_GetDemoFileName(g_szDemoPath, sizeof(g_szDemoPath));
     strcopy(g_szDemoMapName, sizeof(g_szDemoMapName), g_szLevelName);
 
     RequestFrame(Handler_Frame_CheckStopRecording);
-
-    return 0;
 }
 
-public int SourceTV_OnStopRecording(int instance, const char[] filename, int recordingtick)
+public void SourceTV_OnStopRecording(int instance, const char[] filename, int recordingtick)
 {
     g_flLastMinPlayersTest = -1.0;
 
@@ -741,8 +739,6 @@ public int SourceTV_OnStopRecording(int instance, const char[] filename, int rec
     strcopy(g_szPendingUploadMapName, sizeof(g_szPendingUploadMapName), g_szDemoMapName);
 
     CreateTimer(2.0, Timer_UploadDemo);
-
-    return 0;
 }
 
 public void OnConfigsExecuted()
