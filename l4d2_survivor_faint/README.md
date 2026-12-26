@@ -15,6 +15,10 @@ Commands
 Changelog
 ------
 
+### V1.4.2 (25-Dec-2026)
+
+- The ragdoll now shows the player's skin through the `l4d2_survivor_skins` plugin (optional, 1.2.0 or newer).
+
 ### V1.4.1 (11-Oct-2026)
 
 - Fixed an issue where being incapacitated while in a faint state would prevent the player from receiving their secondary weapon.

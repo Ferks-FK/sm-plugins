@@ -24,7 +24,10 @@
 
 Handle g_hApplyAbsVelocityImpulse = null;
 
-#define PLUGIN_VERSION  "1.4.1"
+// Optional, from l4d2_survivor_skins_overlay: draws the player's skin on another entity
+native int SurvivorSkins_SetBody(int client, int body);
+
+#define PLUGIN_VERSION  "1.4.2"
 
 // Input flags (L4D2)
 #define IN_ATTACK       (1 << 0)
@@ -63,8 +66,6 @@ bool g_bIntroActive; // true while campaign intro cinematic is playing
 // Per-client globals
 // -----------------------------------------------------------------------
 int     g_iRagdoll[MAXPLAYERS+1]     = { INVALID_ENT_REFERENCE, ... };
-int     g_iSkinOverlay[MAXPLAYERS+1] = { INVALID_ENT_REFERENCE, ... }; // custom skin bonemerged on the ragdoll
-int     g_iStockOverlay[MAXPLAYERS+1] = { INVALID_ENT_REFERENCE, ... }; // stock model on the ragdoll, for clients that block downloads
 float   g_fCmdDelay[MAXPLAYERS+1];
 float   g_fTimeCannotGetUp[MAXPLAYERS+1];
 float   g_fJumpCooldown[MAXPLAYERS+1];
@@ -131,6 +132,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse,
     buttons &= ~IN_RELOAD;
 
     return Plugin_Changed;
+}
+
+public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max)
+{
+    MarkNativeAsOptional("SurvivorSkins_SetBody");
+    return APLRes_Success;
 }
 
 public void OnPluginStart()
@@ -226,8 +233,6 @@ public void OnMapStart()
     for (int i = 1; i <= MaxClients; i++)
     {
         g_iRagdoll[i]            = INVALID_ENT_REFERENCE;
-        g_iSkinOverlay[i]        = INVALID_ENT_REFERENCE;
-        g_iStockOverlay[i]       = INVALID_ENT_REFERENCE;
         g_fCmdDelay[i]           = 0.0;
         g_fTimeCannotGetUp[i]    = 0.0;
         g_fJumpCooldown[i]       = 0.0;
@@ -485,11 +490,6 @@ int CreateFaintRagdoll(int client)
     char model[PLATFORM_MAX_PATH];
     GetEntPropString(client, Prop_Data, "m_ModelName", model, sizeof(model));
 
-    // The skins plugin (l4d2_survivor_skins_overlay) keeps the stock model on the player and
-    // bonemerges the skin as a child prop, so the ragdoll is stock; draw the same skin on it.
-    char skin[PLATFORM_MAX_PATH];
-    GetSkinOverlayModel(client, skin, sizeof(skin));
-
     float origin[3], angles[3];
     GetClientAbsOrigin(client, origin);
     GetClientEyeAngles(client, angles);
@@ -546,22 +546,8 @@ int CreateFaintRagdoll(int client)
     // Glow on the ragdoll — color reflects current survivor health
     int glowColor[3];
     GetSurvivorGlowColor(client, glowColor);
-    int glowTarget = rag;
-    if (skin[0])
-    {
-        // The names make the skins plugin filter them by download setting: clients that block
-        // downloads would see ERROR on the skin, so they get the stock-model copy instead.
-        int overlay = CreateSkinOverlay(rag, skin, "survivor_skin_overlay");
-        if (overlay != -1)
-        {
-            g_iSkinOverlay[client] = EntIndexToEntRef(overlay);
-            glowTarget = overlay; // the stock ragdoll is invisible now
-            int stockCopy = CreateSkinOverlay(rag, model, "survivor_skin_stock");
-            if (stockCopy != -1)
-                g_iStockOverlay[client] = EntIndexToEntRef(stockCopy);
-        }
-    }
-    L4D2_SetEntityGlow(glowTarget, L4D2Glow_Unoccluded, 0, 0, glowColor, false);
+    int skin = SetSkinBody(client, rag); // the ragdoll is invisible when there is a skin
+    L4D2_SetEntityGlow(skin > 0 ? skin : rag, L4D2Glow_Unoccluded, 0, 0, glowColor, false);
 
     float vel[3];
     GetEntPropVector(client, Prop_Data, "m_vecVelocity", vel);
@@ -633,7 +619,6 @@ void RemoveFaintRagdoll(int client)
     float savedGroundZ = g_bFallDamage ? g_fRagGroundZ[client] : 0.0;
 
     g_iRagdoll[client] = INVALID_ENT_REFERENCE;
-    RemoveSkinOverlay(client);
     g_fLastRagPos[client][0] = 0.0;
     g_fLastRagPos[client][1] = 0.0;
     g_fLastRagPos[client][2] = 0.0;
@@ -652,69 +637,22 @@ void RemoveFaintRagdoll(int client)
     {
         if (IsClientInGame(client))
             RestoreClient(client, INVALID_ENT_REFERENCE, savedGroundZ);
+        SetSkinBody(client, client);
         return;
     }
 
     RestoreClient(client, rag, savedGroundZ);
+    SetSkinBody(client, client); // after RestoreClient, which makes the player visible
 
     CreateTimer(0.05, Timer_KillRagdoll, ragRef);
 }
 
-// Children are not removed with their parent in Source, so the overlay is killed here.
-void RemoveSkinOverlay(int client)
+// Returns the skin entity, or 0 when the player has no skin or the skins plugin is not loaded.
+int SetSkinBody(int client, int body)
 {
-    int overlay = EntRefToEntIndex(g_iSkinOverlay[client]);
-    g_iSkinOverlay[client] = INVALID_ENT_REFERENCE;
-    if (overlay != INVALID_ENT_REFERENCE && IsValidEntity(overlay))
-        AcceptEntityInput(overlay, "Kill");
-    overlay = EntRefToEntIndex(g_iStockOverlay[client]);
-    g_iStockOverlay[client] = INVALID_ENT_REFERENCE;
-    if (overlay != INVALID_ENT_REFERENCE && IsValidEntity(overlay))
-        AcceptEntityInput(overlay, "Kill");
-}
-
-// Model of the skin prop the skins plugin attached to this player ("" when none).
-void GetSkinOverlayModel(int client, char[] skin, int maxlen)
-{
-    skin[0] = '\0';
-    char name[32];
-    int ent = -1;
-    while ((ent = FindEntityByClassname(ent, "commentary_dummy")) != -1)
-    {
-        if (GetEntPropEnt(ent, Prop_Send, "moveparent") != client)
-            continue;
-        GetEntPropString(ent, Prop_Data, "m_iName", name, sizeof(name));
-        if (StrEqual(name, "survivor_skin_overlay"))
-        {
-            GetEntPropString(ent, Prop_Data, "m_ModelName", skin, maxlen);
-            return;
-        }
-    }
-}
-
-// Same attach as the skins plugin (and Lux's Model Changer); prop_dynamic + SetParent
-// alone stayed in the reference pose.
-int CreateSkinOverlay(int rag, const char[] skin, const char[] name)
-{
-    int overlay = CreateEntityByName("commentary_dummy");
-    if (overlay == -1)
-        return -1;
-
-    DispatchKeyValue(overlay, "model", skin);
-    DispatchKeyValue(overlay, "targetname", name);
-    DispatchSpawn(overlay);
-
-    SetVariantString("!activator");
-    AcceptEntityInput(overlay, "SetParent", rag);
-    SetEntityMoveType(overlay, MOVETYPE_NONE);
-    // EF_BONEMERGE | EF_BONEMERGE_FASTCULL | EF_PARENT_ANIMATES: follow the ragdoll's bones
-    SetEntProp(overlay, Prop_Send, "m_fEffects", 1 | 128 | 512);
-    SetEntProp(overlay, Prop_Send, "m_usSolidFlags", GetEntProp(overlay, Prop_Send, "m_usSolidFlags") | 0x0004); // FSOLID_NOT_SOLID
-    TeleportEntity(overlay, view_as<float>({0.0, 0.0, 0.0}), view_as<float>({0.0, 0.0, 0.0}), NULL_VECTOR);
-
-    SetEntityRenderMode(rag, RENDER_TRANSALPHA);
-    SetEntityRenderColor(rag, 255, 255, 255, 0);
-    return overlay;
+    if (!IsClientInGame(client) || GetFeatureStatus(FeatureType_Native, "SurvivorSkins_SetBody") != FeatureStatus_Available)
+        return 0;
+    return SurvivorSkins_SetBody(client, body);
 }
 
 void RestoreClient(int client, int rag, float savedGroundZ = 0.0)
@@ -1187,7 +1125,7 @@ int GetRagdoll(int client)
     if (idx == INVALID_ENT_REFERENCE)
     {
         g_iRagdoll[client] = INVALID_ENT_REFERENCE;
-        RemoveSkinOverlay(client);
+        SetSkinBody(client, client);
         return INVALID_ENT_REFERENCE;
     }
     return idx;
